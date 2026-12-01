@@ -587,6 +587,25 @@ async function main(): Promise<void> {
         'agent:vpn:remove' as never,
         vpnProfileOp((a, p) => vpn.removeProfile(a, p))
     )
+    // Off without forgetting the accounts (the agent's `vpn_disconnect`).
+    client.onCommand<VpnDisconnectPayload, ControlCommandAck>(
+        'agent:vpn:down' as never,
+        async (payload) => {
+            try {
+                await vpn.down(payload.agent_id)
+                return { ok: true, accepted: true }
+            } catch (err) {
+                return {
+                    ok: false,
+                    error: {
+                        code: WS_ERROR_CODES.INTERNAL_ERROR,
+                        message: `vpn: ${err instanceof Error ? err.message : String(err)}`,
+                        retryable: false,
+                    },
+                }
+            }
+        }
+    )
     client.onCommand<AgentBackupPayload, AgentBackupAck>('agent:backup', (payload) =>
         backupHandler.handleBackup(payload)
     )

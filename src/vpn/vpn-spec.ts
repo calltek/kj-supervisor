@@ -175,6 +175,17 @@ export function loginCommand(hostname: string): string[] {
     )
 }
 
+/**
+ * Off without forgetting anything (the agent's `vpn_disconnect`): tailscaled
+ * keeps every account and remembers it's off, also when the sidecar is made
+ * again. `resumeCommand` brings the active account back, without a login.
+ */
+export const downCommand = () => ts('down')
+
+export function resumeCommand(hostname: string): string[] {
+    return [...upCommand(hostname), '--timeout=30s']
+}
+
 export const statusCommand = () => ts('status', '--json')
 export const logoutCommand = () => ts('logout')
 export const listProfilesCommand = () => ts('switch', '--list')

@@ -23,12 +23,14 @@ import type { KJLogger } from '../logger'
 import {
     AUTH_KEY_ENV,
     buildVpnContainerSpec,
+    downCommand,
     keyLoginCommand,
     listProfilesCommand,
     loginCommand,
     logoutCommand,
     parseProfiles,
     parseTailscaleStatus,
+    resumeCommand,
     statusCommand,
     switchCommand,
     upCommand,
@@ -247,8 +249,38 @@ export class VpnManager {
                 timeout_ms: 20_000,
             })
             if (r.code !== 0) throw new Error(`switch failed: ${r.output.trim().slice(0, 200)}`)
+            // Choosing an account is to use it: if it was off (`down`), it comes
+            // back up, also when it's the one that was already active.
+            if ((await this.status(agent_id)).state === 'stopped') await this.resume(agent_id)
             this.watch(agent_id, true)
         })
+    }
+
+    /**
+     * Off without forgetting the accounts (the agent's `vpn_disconnect`): out of
+     * the tailnet and the resolver as it was; the sidecar and its state stay, so
+     * `switchTo` brings any account back without a login.
+     */
+    down(agent_id: number): Promise<void> {
+        return this.serial(agent_id, async () => {
+            if (!this.wanted.has(agent_id)) throw new Error('not_connected')
+            const r = await this.deps.docker.execInVpnSidecar(agent_id, downCommand(), {
+                timeout_ms: 20_000,
+            })
+            if (r.code !== 0) throw new Error(`down failed: ${r.output.trim().slice(0, 200)}`)
+            const container_id = await this.containerOf(agent_id)
+            if (container_id) await this.restoreDns(container_id)
+            this.watch(agent_id, true)
+        })
+    }
+
+    private async resume(agent_id: number): Promise<void> {
+        const hostname = this.wanted.get(agent_id)
+        if (!hostname) throw new Error('not_connected')
+        const r = await this.deps.docker.execInVpnSidecar(agent_id, resumeCommand(hostname), {
+            timeout_ms: 40_000,
+        })
+        if (r.code !== 0) throw new Error(`up failed: ${r.output.trim().slice(0, 200)}`)
     }
 
     /**
