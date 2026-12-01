@@ -1,33 +1,32 @@
 /**
- * A loopback port that leads, through the tailnet node's SOCKS5, to one
- * host:port — so `fetch` (which cannot speak SOCKS5) can reach a machine of the
- * tailnet or a LAN behind its subnet router. A plain TCP forward: it parses no
- * HTTP and no TLS, so https works with the right SNI and `Host` set by the
- * caller.
+ * A loopback port that leads, through the agent's own VPN, to one host:port — so
+ * `fetch` can reach a machine of the agent's tailnet, or a LAN behind its subnet
+ * router, while the credential's secret stays here.
  *
- * The caller has already decided the address may be dialed (`via` in
- * handler.ts: a tailnet address, or a private one inside an announced route).
- * This only carries the bytes. Anything that reaches the port — only this
- * container can, and only while the request runs — goes to that one place and
- * nowhere else, and the forward closes when the request ends.
+ * The VPN of «Capacidades › Red» lives in the agent's container (a `tailscale0`
+ * interface in ITS network). kj-keychain is another container, so it asks the
+ * agent's launcher for a TCP connection (kj-agent-base `keychain-dial.ts`) over the
+ * network they share: connect to `kj-agent-<id>`, say where, and the launcher opens
+ * the connection from inside the VPN. A plain TCP forward after that — no HTTP, no
+ * TLS here, so https works with the right SNI and `Host` set by the caller.
+ *
+ * The caller has already decided the destination may be asked for (`via` in
+ * handler.ts); the launcher decides again, on its side, whether it left by the
+ * tunnel. This only carries the bytes: the port is on loopback, closes with the
+ * request, and leads to that one place.
  */
 
 import type { Socket } from 'bun'
 
-import {
-    SOCKS_GREETING,
-    SocksError,
-    describeSocksReply,
-    socksConnectRequest,
-    socksReplyLength,
-} from './connect-target'
+export const AGENT_DIAL_PORT = 9879
 
 const MAX_CONNECTIONS = 8
-const HANDSHAKE_TIMEOUT_MS = 20_000
+const HANDSHAKE_TIMEOUT_MS = 30_000
 const MAX_LIFETIME_MS = 5 * 60 * 1000
 const MAX_PENDING_BYTES = 64 * 1024 * 1024
+const MAX_REPLY_BYTES = 4096
 
-export interface Forward {
+export interface AgentForward {
     /** The loopback port to send the request to. */
     port: number
     /** Why the last connection could not be opened, in words for the operator. */
@@ -35,7 +34,24 @@ export interface Forward {
     close: () => void
 }
 
-export type OpenForward = (socksPort: number, host: string, port: number) => Promise<Forward>
+export interface AgentDialTarget {
+    agent_id: number
+    session: string
+    token: string
+    host: string
+    port: number
+}
+
+export type OpenAgentForward = (target: AgentDialTarget) => Promise<AgentForward>
+
+/** Where the launcher listens; only a test or a manual check changes it. */
+export interface AgentDialPlace {
+    address?: string
+    port?: number
+}
+
+/** Where kj-keychain finds the agent on the network they share (the container's name). */
+export const agentAddress = (agent_id: number): string => `kj-agent-${agent_id}`
 
 interface Side {
     sock: Socket<Conn> | null
@@ -44,9 +60,7 @@ interface Side {
 }
 
 interface Conn {
-    /** The caller's side (the local port). */
     client: Side
-    /** The SOCKS5 side. */
     up: Side
     open: boolean
     closed: boolean
@@ -83,10 +97,31 @@ function flush(side: Side): void {
     }
 }
 
-export const openForward: OpenForward = async (socksPort, host, port) => {
+/** The launcher's one-line answer: `{"ok":true}` or `{"error":{"code","message"}}`. */
+export function parseDialReply(line: string): { ok: true } | { ok: false; message: string } {
+    try {
+        const body = JSON.parse(line) as { ok?: unknown; error?: { message?: unknown } }
+        if (body.ok === true) return { ok: true }
+        const message = body.error?.message
+        if (typeof message === 'string' && message)
+            return { ok: false, message: message.slice(0, 400) }
+    } catch {}
+    return { ok: false, message: 'El agente no ha contestado como se esperaba.' }
+}
+
+export async function openAgentForwardAt(
+    target: AgentDialTarget,
+    place: AgentDialPlace = {}
+): Promise<AgentForward> {
     let live = 0
     let error: string | null = null
     const all = new Set<Conn>()
+    const handshake = `${JSON.stringify({
+        token: target.token,
+        session: target.session,
+        host: target.host,
+        port: target.port,
+    })}\n`
 
     const shut = (c: Conn) => {
         if (c.closed) return
@@ -128,7 +163,7 @@ export const openForward: OpenForward = async (socksPort, host, port) => {
                 if (c.open) {
                     if (!send(c.up, bytes)) shut(c)
                 } else {
-                    // Held until the SOCKS5 side is open.
+                    // Held until the launcher has said yes.
                     c.up.queue.push(bytes)
                     c.up.bytes += bytes.length
                     if (c.up.bytes > MAX_PENDING_BYTES) shut(c)
@@ -150,62 +185,55 @@ export const openForward: OpenForward = async (socksPort, host, port) => {
     })
 
     async function connectUp(c: Conn): Promise<void> {
-        let phase: 'greet' | 'connect' | 'open' = 'greet'
-        let buf = Buffer.alloc(0)
+        let reply = Buffer.alloc(0)
         const timer = setTimeout(() => {
-            if (phase !== 'open') {
-                error = 'La VPN no ha abierto la conexión a tiempo.'
+            if (!c.open) {
+                error = 'El agente no ha abierto la conexión a tiempo.'
                 shut(c)
             }
         }, HANDSHAKE_TIMEOUT_MS)
         try {
             c.up.sock = await Bun.connect<Conn>({
-                hostname: '127.0.0.1',
-                port: socksPort,
+                hostname: place.address ?? agentAddress(target.agent_id),
+                port: place.port ?? AGENT_DIAL_PORT,
                 data: c,
                 socket: {
                     open: (s) => {
-                        s.write(SOCKS_GREETING)
+                        s.write(handshake)
                     },
                     data: (s, chunk) => {
                         if (c.closed) {
                             s.end()
                             return
                         }
-                        if (phase === 'open') {
+                        if (c.open) {
                             if (!send(c.client, Buffer.from(chunk))) shut(c)
                             return
                         }
-                        buf = Buffer.concat([buf, Buffer.from(chunk)])
-                        try {
-                            if (phase === 'greet') {
-                                if (buf.length < 2) return
-                                if (buf[0] !== 5 || buf[1] !== 0) throw new SocksError(-1)
-                                buf = buf.subarray(2)
-                                phase = 'connect'
-                                s.write(socksConnectRequest(host, port))
+                        reply = Buffer.concat([reply, Buffer.from(chunk)])
+                        const nl = reply.indexOf(0x0a)
+                        if (nl < 0) {
+                            if (reply.length > MAX_REPLY_BYTES) {
+                                error = 'El agente no ha contestado como se esperaba.'
+                                shut(c)
                             }
-                            if (phase === 'connect') {
-                                const length = socksReplyLength(buf)
-                                if (length === null) return
-                                const rest = buf.subarray(length)
-                                buf = Buffer.alloc(0)
-                                phase = 'open'
-                                clearTimeout(timer)
-                                // What the caller sent while we connected goes first.
-                                const early = c.up.queue
-                                c.up.queue = []
-                                c.up.bytes = 0
-                                c.open = true
-                                if (rest.length) send(c.client, rest)
-                                for (const chunk of early) send(c.up, chunk)
-                            }
-                        } catch (e) {
-                            clearTimeout(timer)
-                            const reply = e instanceof SocksError ? e.reply : -1
-                            error = `No se ha podido conectar con ${host}:${port}: ${describeSocksReply(reply)}.`
-                            shut(c)
+                            return
                         }
+                        clearTimeout(timer)
+                        const answer = parseDialReply(reply.subarray(0, nl).toString('utf8'))
+                        if (!answer.ok) {
+                            error = answer.message
+                            shut(c)
+                            return
+                        }
+                        const rest = reply.subarray(nl + 1)
+                        // What the caller sent while we waited goes first.
+                        const early = c.up.queue
+                        c.up.queue = []
+                        c.up.bytes = 0
+                        c.open = true
+                        if (rest.length) send(c.client, rest)
+                        for (const chunk of early) send(c.up, chunk)
                     },
                     drain: (s) => {
                         if (s.data) flush(s.data.up)
@@ -222,7 +250,8 @@ export const openForward: OpenForward = async (socksPort, host, port) => {
             })
         } catch {
             clearTimeout(timer)
-            error = 'La VPN no responde ahora mismo.'
+            error =
+                'No se ha podido hablar con el agente (¿está en marcha y es de una versión que admite salir por la VPN?).'
             shut(c)
         }
     }
@@ -237,3 +266,5 @@ export const openForward: OpenForward = async (socksPort, host, port) => {
 
     return { port: listener.port, lastError: () => error, close }
 }
+
+export const openAgentForward: OpenAgentForward = (target) => openAgentForwardAt(target)
