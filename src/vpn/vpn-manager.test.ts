@@ -70,3 +70,44 @@ describe('who may use the tunnel', () => {
         expect(d.allowed.get(7)?.has(200005) ?? false).toBe(false)
     })
 })
+
+describe('off without forgetting the accounts', () => {
+    /** A sidecar whose tailscale is off (`down`) and has two saved accounts. */
+    function stoppedSidecar() {
+        const ran: string[] = []
+        let running = false
+        const docker = {
+            execInVpnSidecar: async (_id: number, cmd: string[]) => {
+                const verb = cmd.slice(2).join(' ')
+                ran.push(verb.split(' ')[0] ?? '')
+                if (verb === 'switch --list')
+                    return {
+                        code: 0,
+                        output: 'ID Tailnet Account\naa1 uno.github a@x*\nbb2 dos.github b@x\n',
+                    }
+                if (verb.startsWith('status'))
+                    return {
+                        code: 0,
+                        output: JSON.stringify({ BackendState: running ? 'Running' : 'Stopped' }),
+                    }
+                if (verb.startsWith('up')) running = true
+                return { code: 0, output: '' }
+            },
+            listKjContainers: async () => [],
+        } as unknown as VpnDocker
+        return { docker, ran }
+    }
+
+    test('choosing an account while off brings it back up, even the active one', async () => {
+        const s = stoppedSidecar()
+        const vpn = new VpnManager({
+            docker: s.docker,
+            push: () => undefined,
+            logger: silent,
+            setTimer: (() => 0) as never,
+        })
+        vpn.want(7, 'kujira-gaz-7')
+        await vpn.switchTo(7, 'aa1')
+        expect(s.ran).toContain('up')
+    })
+})
