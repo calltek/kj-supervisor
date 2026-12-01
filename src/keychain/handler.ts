@@ -9,7 +9,11 @@
  * used hidden.
  */
 
+import { isIP } from 'node:net'
+
+import { isBlockedAddress, isPrivateLan } from './addresses'
 import { bodyReferences, fillBody } from './body'
+import { isTailnetHost, sameIp } from './connect-target'
 import type { KeychainSite } from './control-protocol'
 import { lookupField } from './credential-fields'
 import { KeychainError, errorResponse } from './errors'
@@ -36,6 +40,9 @@ import { collectVariants, redactBytes, redactText } from './redact'
 import type { AgentTokenRegistry } from './registry'
 import type { Resolve } from './resolver'
 import { describeSites, hostMatchesAnySite, normalizeHost } from './sites'
+import { type TailnetLease, TailnetError, type TailnetPool } from './tailnet'
+import { type OpenForward, openForward } from './tailnet-forward'
+import { ipInRoutes } from './tailnet-routes'
 
 export const AGENT_PATH = '/r'
 export const MAX_BODY_BYTES = 32 * 1024 * 1024
@@ -43,6 +50,8 @@ export const MAX_BODY_BYTES = 32 * 1024 * 1024
 const TOKEN_HEADER = 'x-kj-token'
 const SESSION_HEADER = 'x-kj-session'
 const TARGET_HEADER = 'x-kj-target'
+/** The VPN credential the request goes through (credenciales-por-referencia.md, «vía VPN»). */
+const VIA_HEADER = 'x-kj-via'
 
 /** Never forwarded to the destination (besides every `X-Kj-*`). */
 const HOP_BY_HOP = new Set([
@@ -82,17 +91,22 @@ export interface KeychainHandlerDeps {
     fetch?: Fetcher
     lookup?: LookupAll
     google?: GoogleTokenMinter
+    /** The tailnet nodes, for requests that go through a VPN (`X-Kj-Via`). */
+    tailnet?: Pick<TailnetPool, 'acquire'>
+    forward?: OpenForward
 }
 
 export function createKeychainHandler(deps: KeychainHandlerDeps) {
     const doFetch: Fetcher = deps.fetch ?? ((url, init) => fetch(url, init))
     const lookup = deps.lookup ?? defaultLookup
     const google = deps.google ?? new GoogleTokenMinter(doFetch)
+    const doForward: OpenForward = deps.forward ?? openForward
 
     return async function handle(request: Request): Promise<Response> {
         const started = Date.now()
         let agent_id: number | null = null
         let host: string | null = null
+        const cleanups: (() => void)[] = []
         try {
             const response = await proxy(request, {
                 onAgent: (id) => {
@@ -100,6 +114,9 @@ export function createKeychainHandler(deps: KeychainHandlerDeps) {
                 },
                 onHost: (h) => {
                     host = h
+                },
+                onCleanup: (fn) => {
+                    cleanups.push(fn)
                 },
             })
             deps.log('info', 'request', {
@@ -126,12 +143,23 @@ export function createKeychainHandler(deps: KeychainHandlerDeps) {
                     'No se ha podido completar la petición con la credencial.'
                 )
             )
+        } finally {
+            // The answer is already read in full: the tunnel can go.
+            for (const fn of cleanups) {
+                try {
+                    fn()
+                } catch {}
+            }
         }
     }
 
     async function proxy(
         request: Request,
-        report: { onAgent: (id: number) => void; onHost: (host: string) => void }
+        report: {
+            onAgent: (id: number) => void
+            onHost: (host: string) => void
+            onCleanup: (fn: () => void) => void
+        }
     ): Promise<Response> {
         const path = new URL(request.url).pathname
         if (path !== AGENT_PATH) {
@@ -234,10 +262,30 @@ export function createKeychainHandler(deps: KeychainHandlerDeps) {
             )
         }
 
-        // 5. The destination must be public.
+        // 5. The destination must be public — or, through a VPN the caller names,
+        // a machine of its tailnet or a private network behind one of its subnet routers.
         const hostname = normalizeHost(target.hostname)
-        const pinned = await checkDestination(hostname)
-        if (target.protocol === 'http:' && !pinned.lan) throw notHttps()
+        const via = request.headers.get(VIA_HEADER)?.trim() ?? ''
+        let viaError: () => string | null = () => null
+        let pinned: PinnedDestination | null = null
+        // Through a VPN, the local port to the tunnel is opened only once every
+        // credential has said this host is one of its destinations (step 7).
+        let openVia:
+            | (() => Promise<{ pinned: PinnedDestination; lastError: () => string | null }>)
+            | null = null
+        if (via) {
+            openVia = await viaDestination({
+                agent_id,
+                session,
+                via,
+                target,
+                hostname,
+                onCleanup: report.onCleanup,
+            })
+        } else {
+            pinned = await checkDestination(hostname)
+            if (target.protocol === 'http:' && !pinned.lan) throw notHttps()
+        }
 
         // 6. Resolve every reference used.
         const resolved = new Map<string, { value: string; sites: KeychainSite[] }>()
@@ -285,6 +333,19 @@ export function createKeychainHandler(deps: KeychainHandlerDeps) {
                 )
             }
         }
+
+        if (openVia) {
+            const routed = await openVia()
+            pinned = routed.pinned
+            viaError = routed.lastError
+        }
+        if (!pinned) {
+            throw new KeychainError(
+                'KEYCHAIN_TUNNEL_FAILED',
+                'No se ha podido preparar la salida de la petición.'
+            )
+        }
+        const destination: PinnedDestination = pinned
 
         // 8. Substitute and call, without following redirects. A Google service
         // account key is never sent: it becomes an access token here.
@@ -339,24 +400,171 @@ export function createKeychainHandler(deps: KeychainHandlerDeps) {
 
         let upstream: Response
         try {
-            upstream = await doFetch(pinned.url(target), {
+            upstream = await doFetch(destination.url(target), {
                 method: request.method,
-                headers: pinned.headers(forward, target),
+                headers: destination.headers(forward, target),
                 body: outgoing ?? undefined,
                 redirect: 'manual',
                 decompress: true,
-                ...tlsOptions(pinned, target),
+                ...tlsOptions(destination, target),
             })
         } catch (error) {
             const detail = error instanceof Error ? redactText(error.message, variants) : ''
+            const tunnel = viaError()
             throw new KeychainError(
                 'KEYCHAIN_UPSTREAM_FAILED',
-                `No se ha podido conectar con ${hostname}${detail ? ` (${detail})` : ''}.`
+                tunnel ?? `No se ha podido conectar con ${hostname}${detail ? ` (${detail})` : ''}.`
             )
         }
 
         // 9. The answer, capped and with every value hidden.
         return buildResponse(request.method, upstream, variants)
+    }
+
+    /**
+     * The request goes through a VPN credential of the caller (`X-Kj-Via`).
+     * What may be reached is the rule of `/connect` (connect-handler.ts) plus the
+     * networks behind its subnet routers: an address of the tailnet, or a
+     * private-network IP that falls inside a route a peer announces
+     * (tailnet-routes.ts). Everything else — a name that is not a MagicDNS one, a
+     * public address, a blocked range — is refused before a socket is opened, so
+     * tailscaled's SOCKS5 never gets to dial it from this container's network.
+     */
+    async function viaDestination(input: {
+        agent_id: number
+        session: string
+        via: string
+        target: URL
+        hostname: string
+        onCleanup: (fn: () => void) => void
+    }): Promise<() => Promise<{ pinned: PinnedDestination; lastError: () => string | null }>> {
+        const { via, target, hostname } = input
+        if (!deps.tailnet) {
+            throw new KeychainError(
+                'KEYCHAIN_TUNNEL_FAILED',
+                'Este servidor no puede salir por una VPN ahora mismo.'
+            )
+        }
+        const literal = isIP(hostname) !== 0
+        if (!literal && !isTailnetHost(hostname)) {
+            throw new KeychainError(
+                'KEYCHAIN_NOT_TAILNET',
+                `«${hostname.slice(0, 80)}» no es una dirección de la VPN. Por la VPN se llega a la IP ` +
+                    'de Tailscale (100.x.y.z), al nombre de la máquina en la tailnet o a la IP de una ' +
+                    'red privada que un subnet router de la tailnet anuncia (como 192.168.1.1).'
+            )
+        }
+        if (literal && !isTailnetHost(hostname) && !isPrivateLan(hostname)) {
+            throw new KeychainError(
+                'KEYCHAIN_NOT_TAILNET',
+                `${hostname} no es una dirección de la VPN ni de una red privada, así que no se ` +
+                    'llega a ella por la VPN.'
+            )
+        }
+        const ack = await deps.resolve({
+            agent_id: input.agent_id,
+            conversation_session_id: input.session,
+            credential: via,
+            field: 'auth_key',
+        })
+        if (!ack.ok) throw new KeychainError(ack.code, ack.message)
+        if (!ack.value.startsWith('tskey-')) {
+            throw new KeychainError(
+                'KEYCHAIN_NOT_VPN_KEY',
+                `«${via}» no lleva una auth key de Tailscale (tskey-…) en «auth_key».`
+            )
+        }
+        // A VPN is for reaching its network: with no destinations, all of it; with
+        // some, only those.
+        if (ack.sites.length && !hostMatchesAnySite(hostname, ack.sites)) {
+            throw new KeychainError(
+                'KEYCHAIN_WRONG_SITE',
+                `Por la VPN «${via}» sólo se llega a ${describeSites(ack.sites)}, no a ${hostname}. ` +
+                    'Si esa máquina también es suya, pide al operador que la añada a los destinos.'
+            )
+        }
+        let lease: TailnetLease
+        try {
+            lease = await deps.tailnet.acquire(ack.value)
+        } catch (error) {
+            throw new KeychainError(
+                'KEYCHAIN_TUNNEL_FAILED',
+                error instanceof TailnetError
+                    ? error.message
+                    : 'No se ha podido levantar la VPN ahora mismo. Vuelve a intentarlo.'
+            )
+        }
+        input.onCleanup(lease.release)
+
+        // A name goes to the peer's tailnet IP, never to tailscaled's own resolver
+        // (it falls back to the system DNS and the host network).
+        const ip = literal ? hostname : await lease.resolve(hostname)
+        if (!ip) {
+            throw new KeychainError(
+                'KEYCHAIN_NOT_TAILNET',
+                `No hay ninguna máquina «${hostname}» en la VPN «${via}». Usa su IP de Tailscale ` +
+                    '(100.x.y.z) o el nombre con el que aparece en la tailnet.'
+            )
+        }
+        if (lease.self_ips.some((own) => sameIp(own, ip))) {
+            throw new KeychainError(
+                'KEYCHAIN_NOT_TAILNET',
+                `«${hostname}» es el propio Kujira dentro de la VPN, no una máquina de la tailnet.`
+            )
+        }
+        if (!isTailnetHost(ip)) {
+            // Behind a subnet router: loopback, link-local, metadata and the host's own
+            // networks stay closed even if a route covers them.
+            if (isBlockedAddress(ip)) {
+                throw new KeychainError(
+                    'KEYCHAIN_PRIVATE_ADDRESS',
+                    `${hostname} apunta a una dirección local, de enlace o reservada (loopback, ` +
+                        'metadatos de la nube…) y no se puede usar con credenciales.'
+                )
+            }
+            if (!ipInRoutes(ip, await lease.routes())) {
+                throw new KeychainError(
+                    'KEYCHAIN_NOT_TAILNET',
+                    `Ninguna máquina de la VPN «${via}» anuncia una ruta hacia ${ip}. Para llegar a una ` +
+                        'red detrás de la tailnet, su subnet router tiene que anunciarla y estar aprobada ' +
+                        'en la consola de Tailscale.'
+                )
+            }
+        }
+        const port = Number(target.port) || (target.protocol === 'https:' ? 443 : 80)
+        return async () => {
+            let forward: Awaited<ReturnType<OpenForward>>
+            try {
+                forward = await doForward(lease.socks_port, ip, port)
+            } catch {
+                throw new KeychainError(
+                    'KEYCHAIN_TUNNEL_FAILED',
+                    'No se ha podido preparar la salida por la VPN ahora mismo.'
+                )
+            }
+            input.onCleanup(forward.close)
+            return {
+                lastError: forward.lastError,
+                pinned: {
+                    url: (t) => {
+                        const local = new URL(t.toString())
+                        local.hostname = '127.0.0.1'
+                        local.port = String(forward.port)
+                        return local.toString()
+                    },
+                    headers: (forwarded, t) => {
+                        const headers = new Headers(forwarded)
+                        headers.set('Host', t.host)
+                        return headers
+                    },
+                    serverName: literal ? null : hostname,
+                    // Through the tunnel the traffic is already encrypted and the destination
+                    // was declared by the credential's owner: a router's own certificate and
+                    // plain http are fine, as on the customer's own network.
+                    lan: true,
+                },
+            }
+        }
     }
 
     async function checkDestination(hostname: string): Promise<PinnedDestination> {

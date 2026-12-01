@@ -26,6 +26,7 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 
 import { isTailnetHost } from './connect-target'
 import type { KeychainLog } from './log'
+import { subnetRoutesFromStatus } from './tailnet-routes'
 
 const UP_TIMEOUT_MS = 45_000
 const RESOLVE_TIMEOUT_MS = 5_000
@@ -55,6 +56,12 @@ export interface TailnetLease {
     self_ips: string[]
     /** A MagicDNS name → its tailnet IP, or null when the tailnet has no such peer. */
     resolve: (name: string) => Promise<string | null>
+    /**
+     * The private networks the tailnet's subnet routers announce, read now
+     * (tailnet-routes.ts). An address outside them is never dialed: userspace
+     * tailscaled would send it out through this container's own network.
+     */
+    routes: () => Promise<string[]>
     release: () => void
 }
 
@@ -88,6 +95,9 @@ export function upArgs(socket: string, keyFile: string, hostname: string): strin
         `--hostname=${hostname}`,
         // Outbound only: see the header.
         '--shields-up',
+        // The LANs behind the tailnet's subnet routers (a router, a NAS). Only
+        // dialed once the address is inside an announced route (tailnet-routes.ts).
+        '--accept-routes',
         '--timeout=40s',
     ]
 }
@@ -120,6 +130,7 @@ export class TailnetPool {
             socks_port: node.socks_port,
             self_ips: node.self_ips,
             resolve: (name) => resolveName(node.socket, name),
+            routes: () => peerRoutes(node.socket),
             release: () => {
                 if (released) return
                 released = true
@@ -226,6 +237,23 @@ export class TailnetPool {
  */
 async function resolveName(socket: string, name: string): Promise<string | null> {
     return (await tailnetIps(socket, name))[0] ?? null
+}
+
+/** The subnet routes the tailnet announces, from `tailscale status --json`. */
+async function peerRoutes(socket: string): Promise<string[]> {
+    try {
+        const p = Bun.spawn(['tailscale', `--socket=${socket}`, 'status', '--json'], {
+            stdout: 'pipe',
+            stderr: 'ignore',
+        })
+        const timer = setTimeout(() => p.kill(), RESOLVE_TIMEOUT_MS)
+        const [out, code] = await Promise.all([new Response(p.stdout).text(), p.exited])
+        clearTimeout(timer)
+        if (code !== 0) return []
+        return subnetRoutesFromStatus(JSON.parse(out))
+    } catch {
+        return []
+    }
 }
 
 /** `tailscale ip [name]`: the tailnet IPs of that peer, or of the node itself. */
