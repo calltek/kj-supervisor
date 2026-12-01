@@ -3,9 +3,11 @@ import { describe, expect, test } from 'bun:test'
 import {
     AUTH_KEY_ENV,
     buildVpnContainerSpec,
+    downCommand,
     keyLoginCommand,
     parseProfiles,
     parseTailscaleStatus,
+    resumeCommand,
     switchCommand,
     upCommand,
     validAuthKey,
@@ -110,6 +112,21 @@ describe('saved accounts', () => {
     test('a profile id that could be read as a flag is refused', () => {
         expect(() => switchCommand('--help')).toThrow()
         expect(switchCommand('a1b2').at(-1)).toBe('a1b2')
+    })
+})
+
+describe('off without forgetting the accounts', () => {
+    test('down is a bare `tailscale down`: no logout, nothing forgotten', () => {
+        expect(downCommand().slice(2)).toEqual(['down'])
+    })
+
+    test('resume brings the active account up with the same flags, and gives up', () => {
+        expect(() => resumeCommand('--authkey=x')).toThrow()
+        const cmd = resumeCommand('kujira-gaz-48')
+        expect(cmd).toContain('up')
+        expect(cmd).toContain('--hostname=kujira-gaz-48')
+        expect(cmd).toContain('--timeout=30s')
+        expect(cmd).not.toContain('--force-reauth')
     })
 })
 
