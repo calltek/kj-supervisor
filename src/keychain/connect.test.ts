@@ -115,7 +115,6 @@ function serve(ack: KeychainResolveAck, socksPort: number) {
                 return {
                     socks_port: socksPort,
                     self_ips: ['100.64.0.1', 'fd7a:115c:a1e0::1'],
-                    routes: async () => [],
                     resolve: async (name) =>
                         name === 'delta'
                             ? '100.64.0.9'
@@ -269,7 +268,6 @@ describe('/connect, the hard edges', () => {
 describe('the tailscale command lines', () => {
     test('the node takes nothing from the tailnet, and logs nowhere', () => {
         expect(upArgs('/tmp/ts-x/s', '/tmp/ts-x/authkey', 'kj')).toContain('--shields-up')
-        expect(upArgs('/tmp/ts-x/s', '/tmp/ts-x/authkey', 'kj')).toContain('--accept-routes')
         expect(upArgs('/tmp/ts-x/s', '/tmp/ts-x/authkey', 'kj')).toContain(
             '--auth-key=file:/tmp/ts-x/authkey'
         )
