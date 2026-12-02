@@ -807,6 +807,60 @@ describe('AgentStreamManager turn tracking', () => {
         expect(m.resolveTarget(7, 'sess-a', true).turn_request_ids).toEqual(['r3'])
     })
 
+    const toolResult = (out: PassThrough, extra: Record<string, unknown> = {}) =>
+        new Promise<void>((resolve) => {
+            out.write(
+                `${JSON.stringify({
+                    conversation_session_id: 'sess-a',
+                    event: {
+                        type: 'user',
+                        message: { role: 'user', content: [{ type: 'tool_result', content: 'ok' }] },
+                        ...extra,
+                    },
+                })}\n`
+            )
+            setTimeout(resolve, 10)
+        })
+
+    test('an input a tool result went past is spent: it does not carry over', async () => {
+        const { m, out } = await withStdout()
+        m.write(input('r1'))
+        m.write(input('r2'))
+        await toolResult(out)
+        await result(out)
+        expect(m.resolveTarget(7, 'sess-a', true).turn_id).toBeUndefined()
+    })
+
+    test('only what landed after the last tool result carries over', async () => {
+        const { m, out } = await withStdout()
+        m.write(input('r1'))
+        m.write(input('r2'))
+        await toolResult(out)
+        m.write(input('r3'))
+        await result(out)
+        expect(m.resolveTarget(7, 'sess-a', true).turn_request_ids).toEqual(['r3'])
+    })
+
+    test('typing while the agent works never hands a spent input to the next turn', async () => {
+        const { m, out } = await withStdout()
+        m.write(input('r1'))
+        m.write(input('r2'))
+        await toolResult(out)
+        await result(out)
+        m.write(input('r3'))
+        const next = m.resolveTarget(7, 'sess-a', true)
+        expect(next.turn_request_ids).toEqual(['r3'])
+    })
+
+    test("a tool result from a subagent does not count as the agent's", async () => {
+        const { m, out } = await withStdout()
+        m.write(input('r1'))
+        m.write(input('r2'))
+        await toolResult(out, { parent_tool_use_id: 'toolu_1' })
+        await result(out)
+        expect(m.resolveTarget(7, 'sess-a', true).turn_request_ids).toEqual(['r2'])
+    })
+
     test('a call that does not name its session gets no turn', async () => {
         const { m } = await withStdout()
         m.write(input('r1'))

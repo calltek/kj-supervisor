@@ -117,10 +117,27 @@ interface AgentStream {
 interface OpenTurn {
     id: string
     request_ids: string[]
+    /**
+     * How many of `request_ids` the running turn has already taken in. The one
+     * that opened it counts; one that landed mid-turn counts from the next tool
+     * result on, because Claude Code reads what is queued each time a tool
+     * returns. At the `result`, only what lies beyond this carries over.
+     */
+    absorbed: number
 }
 
 /** Past this many inputs a turn stops recording them, and so stops counting as sealed. */
 const MAX_TURN_INPUTS = 50
+
+/** A tool came back to the agent itself (not to a subagent it launched). */
+function isToolResultEvent(event: Record<string, unknown>): boolean {
+    if (event.type !== 'user' || event.parent_tool_use_id) return false
+    const content = (event.message as { content?: unknown } | undefined)?.content
+    return (
+        Array.isArray(content) &&
+        content.some((c) => (c as { type?: unknown } | null)?.type === 'tool_result')
+    )
+}
 
 export interface AgentStreamManagerDeps {
     docker: KJDocker
@@ -324,7 +341,11 @@ export class AgentStreamManager {
     private noteTurnInput(entry: AgentStream, session_id: string, request_id: string): void {
         const turn = entry.turn_by_session.get(session_id)
         if (!turn) {
-            entry.turn_by_session.set(session_id, { id: randomUUID(), request_ids: [request_id] })
+            entry.turn_by_session.set(session_id, {
+                id: randomUUID(),
+                request_ids: [request_id],
+                absorbed: 1,
+            })
             return
         }
         if (turn.request_ids.includes(request_id)) return
@@ -759,11 +780,27 @@ export class AgentStreamManager {
         // no inputs, and a turn without inputs is never sealed: the person's own
         // message, typed while the agent was answering, could not use their
         // computer.
+        //
+        // Not the ones a tool result already went past: Claude Code folds them into
+        // the running turn at that boundary, so they are spent. Carrying them over
+        // put an input the control had tied to this turn into the next one, which
+        // the seal rejects as `USED_BY_OTHER_TURN`; and as each turn carried the
+        // last one over again, it repeated for as long as the person kept writing
+        // while the agent worked.
+        if (isToolResultEvent(event)) {
+            const turn = entry.turn_by_session.get(conversation_session_id ?? entry.session_id)
+            if (turn) turn.absorbed = turn.request_ids.length
+        }
         if (event.type === 'result') {
             const key = conversation_session_id ?? entry.session_id
-            const waiting = entry.turn_by_session.get(key)?.request_ids.slice(1) ?? []
+            const turn = entry.turn_by_session.get(key)
+            const waiting = turn?.request_ids.slice(Math.max(1, turn.absorbed)) ?? []
             if (waiting.length > 0) {
-                entry.turn_by_session.set(key, { id: randomUUID(), request_ids: waiting })
+                entry.turn_by_session.set(key, {
+                    id: randomUUID(),
+                    request_ids: waiting,
+                    absorbed: 1,
+                })
             } else {
                 entry.turn_by_session.delete(key)
             }
