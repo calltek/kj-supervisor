@@ -814,7 +814,10 @@ describe('AgentStreamManager turn tracking', () => {
                     conversation_session_id: 'sess-a',
                     event: {
                         type: 'user',
-                        message: { role: 'user', content: [{ type: 'tool_result', content: 'ok' }] },
+                        message: {
+                            role: 'user',
+                            content: [{ type: 'tool_result', content: 'ok' }],
+                        },
                         ...extra,
                     },
                 })}\n`
