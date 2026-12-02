@@ -21,6 +21,7 @@ import { CONNECT_PATH, type ConnectData, createConnectHandler } from './connect-
 import { MAIL_READ_PATH, createImapHandler } from './imap-handler'
 import { MAIL_ATTACH_PATH, MAIL_PATH, createMailHandler } from './mail-handler'
 import { SQL_PATH, createSqlHandler } from './sql-handler'
+import { SMB_PATH, createSmbHandler } from './smb-handler'
 import { createSshHandler, isSshPath } from './ssh-handler'
 import { TailnetPool } from './tailnet'
 
@@ -43,6 +44,7 @@ const handleSsh = createSshHandler({ registry, resolve, log })
 const handleSql = createSqlHandler({ registry, resolve, log })
 const handleMail = createMailHandler({ registry, resolve, log })
 const handleImap = createImapHandler({ registry, resolve, log })
+const handleSmb = createSmbHandler({ registry, resolve, log })
 const connect = createConnectHandler({ registry, resolve, log, tailnet })
 
 Bun.serve<ConnectData, never>({
@@ -56,6 +58,7 @@ Bun.serve<ConnectData, never>({
         const path = new URL(request.url).pathname
         if (path === CONNECT_PATH) return connect.upgrade(request, server)
         if (path === SQL_PATH) return handleSql(request)
+        if (path === SMB_PATH) return handleSmb(request)
         if (path === MAIL_READ_PATH) return handleImap(request)
         if (path === MAIL_PATH || path === MAIL_ATTACH_PATH) return handleMail(request)
         return isSshPath(path) ? handleSsh(request) : handleHttp(request)
