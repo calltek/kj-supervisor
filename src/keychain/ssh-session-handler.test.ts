@@ -206,6 +206,22 @@ describe('ssh session: connecting', () => {
         })
     })
 
+    test('with no host field, the only destination is the server; two or a wildcard are not', async () => {
+        const fields = { user: 'deploy', password: PASSWORD }
+        const { handle, connects } = setup({
+            One: { fields, sites: [{ host: 'srv.example.com', subdomains: false }] },
+            Two: { fields, sites: [...SERVER.sites, ...OTHER.sites] },
+            Wild: { fields, sites: [{ host: 'example.com', subdomains: true }] },
+        })
+        await handle(post({ action: 'exec', credential: 'One', command: 'id' }))
+        expect(connects[0]).toMatchObject({ host: 'srv.example.com', password: PASSWORD })
+        for (const credential of ['Two', 'Wild']) {
+            const res = await handle(post({ action: 'exec', credential, command: 'id' }))
+            expect((await error(res)).message).toContain('--host')
+        }
+        expect(connects).toHaveLength(1)
+    })
+
     test('the connection lasts: the next command reuses it, and asks the backend again', async () => {
         const { handle, connects, calls } = setup({ Servidor: SERVER })
         const body = { action: 'exec', credential: 'Servidor', command: 'uptime' }

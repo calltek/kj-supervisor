@@ -49,7 +49,7 @@ import { extractReferences, substituteReferences } from './references'
 import { collectVariants, redactBytes, redactText } from './redact'
 import type { AgentTokenRegistry } from './registry'
 import type { Resolve } from './resolver'
-import { normalizeHost } from './sites'
+import { describeSites, normalizeHost } from './sites'
 import { type ConnectSsh, type SshConnection, SshClientError, connectSsh } from './ssh-client'
 import { SSH_KEY_FIELD, parseCredentialKey } from './ssh-handler'
 import { ShellBuffer } from './ssh-shell-buffer'
@@ -124,6 +124,26 @@ function optionalHost(value: unknown, what: string): string | null {
     const host = normalizeHost(text)
     if (!host || /[\s/@?#]/.test(host)) throw bad(`${what} no es válido.`)
     return host
+}
+
+/**
+ * With no `host` in the request or in the credential, the server is the credential's
+ * destination, when there is only one and it names a machine: with several, or a
+ * wildcard, there is no guessing. Null when the credential declares none.
+ */
+function destinationHost(label: string, lookups: FieldLookup[]): string | null {
+    const sites = lookups.flatMap((l) => (l.status === 'found' ? [l.sites] : []))
+    const declared = sites.find((s) => s.length > 0)
+    if (!declared) return null
+    const [only, ...others] = declared
+    if (only && !others.length && !only.subdomains) {
+        return optionalHost(only.host, `El destino de ${label}`)
+    }
+    throw new KeychainError(
+        'KEYCHAIN_NO_FIELD',
+        `La credencial ${label} admite varios servidores (${describeSites(declared)}). ` +
+            'Di a cuál te conectas con --host.'
+    )
 }
 
 function seconds(value: unknown, fallback: number, max: number, what: string): number {
@@ -509,7 +529,10 @@ export function createSshSessionHandler(deps: SshSessionHandlerDeps) {
                     ? `Kujira no lee ${what} de ${label} porque la credencial no tiene destinos. Pásalo con ${flag}.`
                     : `La credencial ${label} no tiene ${what}. Pásalo con ${flag}.`
             )
-        const host = req.host ?? optionalHost(found(hostF), `El host de ${label}`)
+        const host =
+            req.host ??
+            optionalHost(found(hostF), `El host de ${label}`) ??
+            destinationHost(label, [passF, userF, keyF])
         if (!host) throw missing('el host', '--host', hostF)
         const user = req.user ?? found(userF)
         if (!user) throw missing('el usuario', '--user', userF)
