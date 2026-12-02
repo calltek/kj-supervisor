@@ -23,6 +23,7 @@ import { MAIL_ATTACH_PATH, MAIL_PATH, createMailHandler } from './mail-handler'
 import { SQL_PATH, createSqlHandler } from './sql-handler'
 import { SMB_PATH, createSmbHandler } from './smb-handler'
 import { createSshHandler, isSshPath } from './ssh-handler'
+import { SSH_SESSION_PATH, createSshSessionHandler } from './ssh-session-handler'
 import { TailnetPool } from './tailnet'
 
 const secret = process.env.KJ_KEYCHAIN_CONTROL_SECRET ?? ''
@@ -42,6 +43,7 @@ const tailnet = new TailnetPool({ log, hostname: `kj-keychain-${hostname()}` })
 const handleHttp = createKeychainHandler({ registry, resolve, log })
 const handleSsh = createSshHandler({ registry, resolve, log })
 const handleSql = createSqlHandler({ registry, resolve, log })
+const handleSshSession = createSshSessionHandler({ registry, resolve, log })
 const handleMail = createMailHandler({ registry, resolve, log })
 const handleImap = createImapHandler({ registry, resolve, log })
 const handleSmb = createSmbHandler({ registry, resolve, log })
@@ -59,6 +61,7 @@ Bun.serve<ConnectData, never>({
         if (path === CONNECT_PATH) return connect.upgrade(request, server)
         if (path === SQL_PATH) return handleSql(request)
         if (path === SMB_PATH) return handleSmb(request)
+        if (path === SSH_SESSION_PATH) return handleSshSession(request)
         if (path === MAIL_READ_PATH) return handleImap(request)
         if (path === MAIL_PATH || path === MAIL_ATTACH_PATH) return handleMail(request)
         return isSshPath(path) ? handleSsh(request) : handleHttp(request)

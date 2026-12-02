@@ -40,6 +40,8 @@ export interface AgentDialTarget {
     token: string
     host: string
     port: number
+    /** How long the forward lives; 5 minutes unless it carries something longer (an SSH session). */
+    lifetime_ms?: number
 }
 
 export type OpenAgentForward = (target: AgentDialTarget) => Promise<AgentForward>
@@ -256,7 +258,7 @@ export async function openAgentForwardAt(
         }
     }
 
-    const lifetime = setTimeout(() => close(), MAX_LIFETIME_MS)
+    const lifetime = setTimeout(() => close(), target.lifetime_ms ?? MAX_LIFETIME_MS)
     lifetime.unref?.()
     function close(): void {
         clearTimeout(lifetime)
