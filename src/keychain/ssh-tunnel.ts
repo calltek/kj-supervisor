@@ -44,7 +44,8 @@ export class KnownHosts {
     }
 }
 
-const knownHosts = new KnownHosts()
+/** Shared with the SSH sessions (`ssh-session-handler.ts`): one memory per process. */
+export const knownHosts = new KnownHosts()
 
 export interface SshTunnelOptions {
     /** The address already checked (never re-resolved here). */
@@ -80,7 +81,7 @@ export class SshTunnelError extends Error {
 }
 
 /** Signs with an `SshKey` in-process, as an ssh-agent would. */
-class KeyAgent extends BaseAgent<Buffer> {
+export class KeyAgent extends BaseAgent<Buffer> {
     constructor(private readonly key: SshKey) {
         super()
     }
