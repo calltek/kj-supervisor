@@ -40,7 +40,7 @@ function setup(opts: { mb: number | null }) {
     }
 }
 
-const bg = (id: string): HeldInput => ({ request_id: id, agent_id: 1, background: true })
+const bg = (id: string): HeldInput => ({ request_id: id, agent_id: 1, deferrable: true })
 
 describe('TurnAdmission', () => {
     test('lo de una persona entra siempre, aunque no quede memoria', () => {

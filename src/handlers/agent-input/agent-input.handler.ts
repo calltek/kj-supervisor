@@ -22,8 +22,8 @@ import type { TurnAdmission } from '../../agent-stream/turn-admission'
 export interface AgentInputHandlerDeps {
     streams: AgentStreamManager
     logger: KJLogger
-    /** Holds background turns while the machine is short of memory. */
-    admission?: TurnAdmission<AgentInputPayload & { background?: boolean }>
+    /** Holds deferrable turns while the machine is short of memory. */
+    admission?: TurnAdmission<AgentInputPayload & { deferrable?: boolean }>
 }
 
 export class AgentInputHandler {

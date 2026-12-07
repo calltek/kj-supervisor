@@ -7,7 +7,7 @@
  * la máquina entera.
  *
  * - **Lo que escribe una persona entra siempre.** Sólo se retiene lo que el
- *   control marca `background` (correo, eventos, tareas, decisiones en salas,
+ *   control marca `deferrable` (correo, eventos, tareas, decisiones en salas,
  *   encargos entre agentes). Sin la marca, o con un control anterior, entra.
  * - **Sin número fijo de turnos**: se retiene sólo con menos memoria disponible
  *   que la reserva (`MemAvailable` del host). Un umbral mal puesto retrasa un
@@ -29,7 +29,7 @@ import type { KJLogger } from '../logger'
 export interface HeldInput {
     request_id: string
     agent_id: number
-    background?: boolean
+    deferrable?: boolean
 }
 
 export type WriteOutcome = { ok: boolean; reason?: string }
@@ -91,7 +91,7 @@ export class TurnAdmission<T extends HeldInput> {
      * write it. False: write it now, as always.
      */
     hold(payload: T): boolean {
-        if (payload.background !== true) return false
+        if (payload.deferrable !== true) return false
         if (this.queue.length === 0 && this.hasRoom()) return false
         this.queue.push({ payload, since: this.now() })
         this.maybeReap()
@@ -103,7 +103,7 @@ export class TurnAdmission<T extends HeldInput> {
                 available_mb: this.deps.availableMb(),
                 reserve_mb: this.reserveMb,
             },
-            'background turn held: low memory'
+            'deferrable turn held: low memory'
         )
         this.ensureTimer()
         return true
@@ -135,8 +135,8 @@ export class TurnAdmission<T extends HeldInput> {
             overdue,
             waiting: this.queue.length,
         }
-        if (out.ok) this.logger.info(fields, 'held background turn released')
-        else this.logger.error({ ...fields, reason: out.reason }, 'held background turn LOST')
+        if (out.ok) this.logger.info(fields, 'held deferrable turn released')
+        else this.logger.error({ ...fields, reason: out.reason }, 'held deferrable turn LOST')
         if (this.queue.length === 0) this.stopTimer()
     }
 
