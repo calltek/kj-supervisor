@@ -17,22 +17,32 @@ import {
     type WsErrorPayload,
 } from '../../protocol'
 import type { AgentStreamManager } from '../../agent-stream/stream-manager'
+import type { TurnAdmission } from '../../agent-stream/turn-admission'
 
 export interface AgentInputHandlerDeps {
     streams: AgentStreamManager
     logger: KJLogger
+    /** Holds background turns while the machine is short of memory. */
+    admission?: TurnAdmission<AgentInputPayload & { background?: boolean }>
 }
 
 export class AgentInputHandler {
     private readonly streams: AgentStreamManager
     private readonly logger: KJLogger
+    private readonly admission?: AgentInputHandlerDeps['admission']
 
     constructor(deps: AgentInputHandlerDeps) {
         this.streams = deps.streams
+        this.admission = deps.admission
         this.logger = deps.logger.child({ component: 'agent-input' })
     }
 
     handle(payload: AgentInputPayload): ControlCommandAck {
+        // Retenido = aceptado: entrará en cuanto haya memoria. Sólo con un
+        // stream vivo; si no, el control tiene que saber que el agente no corre.
+        if (this.streams.isAttached(payload.agent_id) && this.admission?.hold(payload)) {
+            return { ok: true, accepted: true }
+        }
         const result = this.streams.write(payload)
         if (result.ok) {
             this.logger.debug(

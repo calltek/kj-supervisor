@@ -433,6 +433,11 @@ export class AgentStreamManager {
     }
 
     /** ¿Hay un stream vivo con este agente? */
+    /** The agents with a live stream on this machine. */
+    attachedAgents(): number[] {
+        return [...this.streams.keys()]
+    }
+
     isAttached(agent_id: number): boolean {
         return this.streams.has(agent_id)
     }

@@ -10,6 +10,7 @@
  */
 
 import { isIP } from 'node:net'
+import { readFileSync } from 'node:fs'
 import { cpus, hostname, platform, release, totalmem } from 'node:os'
 
 import { MissingAgentTokenError, loadAgentToken } from './client/auth/auth'
@@ -25,6 +26,7 @@ import {
 } from './agent-stream/browser-relay'
 import { ExecDispatcher } from './agent-stream/exec-dispatcher'
 import { AgentStreamManager } from './agent-stream/stream-manager'
+import { TurnAdmission, readMemAvailableMb } from './agent-stream/turn-admission'
 import { KeychainHost } from './keychain-host/keychain-host'
 import {
     AGENT_DISK_INTERVAL_MS,
@@ -396,7 +398,19 @@ async function main(): Promise<void> {
         logger,
         netPolicy,
     })
-    const inputHandler = new AgentInputHandler({ streams, logger })
+    // Turnos automáticos retenidos con poca memoria; lo de una persona entra siempre.
+    const admission = new TurnAdmission<AgentInputPayload>({
+        availableMb: () => readMemAvailableMb(() => readFileSync('/proc/meminfo', 'utf8')),
+        totalMb: Math.round(totalmem() / (1024 * 1024)),
+        write: (payload) => streams.write(payload),
+        reapIdle: () => {
+            for (const agent_id of streams.attachedAgents()) {
+                streams.writeControl(agent_id, { type: 'reap_idle' })
+            }
+        },
+        logger,
+    })
+    const inputHandler = new AgentInputHandler({ streams, logger, admission })
     const execHandler = new AgentExecHandler({ docker, logger })
     const syncHandler = new AgentSyncHandler({
         streams,
