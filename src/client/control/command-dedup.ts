@@ -94,6 +94,20 @@ export class CommandDedup {
 }
 
 /**
+ * An ack that says the command found nothing to act on and did nothing.
+ * It is not remembered: repeating it can't duplicate anything, and a
+ * remembered `AGENT_NOT_RUNNING` made the control's re-delivery, sent the
+ * moment the agent came back up, get the same "not running" for 5 min
+ * (bigbrain, 2026-12-07: the supervisor reconnected before starting the
+ * containers).
+ */
+export function nothingDone(ack: unknown): boolean {
+    if (!ack || typeof ack !== 'object') return false
+    const a = ack as { ok?: unknown; error?: { code?: unknown } }
+    return a.ok === false && a.error?.code === 'AGENT_NOT_RUNNING'
+}
+
+/**
  * Pull a `request_id` off an arbitrary command payload. Commands all
  * carry one; if a (legacy / malformed) payload lacks it, return
  * undefined and the caller skips dedup (runs the handler) rather than

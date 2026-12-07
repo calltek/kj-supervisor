@@ -1,5 +1,16 @@
 import { describe, expect, test } from 'bun:test'
-import { CommandDedup, requestIdOf } from './command-dedup'
+import { CommandDedup, nothingDone, requestIdOf } from './command-dedup'
+
+describe('nothingDone', () => {
+    test('AGENT_NOT_RUNNING is not remembered: the re-delivery must reach the agent once it is up', () => {
+        expect(nothingDone({ ok: false, error: { code: 'AGENT_NOT_RUNNING' } })).toBe(true)
+    })
+    test('anything else is remembered', () => {
+        expect(nothingDone({ ok: true, accepted: true })).toBe(false)
+        expect(nothingDone({ ok: false, error: { code: 'INTERNAL_ERROR' } })).toBe(false)
+        expect(nothingDone(undefined)).toBe(false)
+    })
+})
 
 describe('CommandDedup', () => {
     test('first sight of a request_id is a miss', () => {

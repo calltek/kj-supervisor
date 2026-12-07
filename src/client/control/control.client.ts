@@ -19,7 +19,7 @@ import { io, type Socket } from 'socket.io-client'
 
 import type { WsErrorPayload } from '../../protocol'
 import type { KJLogger } from '../../logger'
-import { CommandDedup, requestIdOf } from './command-dedup'
+import { CommandDedup, nothingDone, requestIdOf } from './command-dedup'
 import { fitToSocket, fitsSocket, payloadBytes } from './socket-budget'
 
 export interface ControlClientOptions {
@@ -215,7 +215,7 @@ export class KJControlClient extends EventEmitter {
             if (request_id) this.dedup.track(request_id, run)
             try {
                 const result = await run
-                if (request_id) this.dedup.remember(request_id, result)
+                if (request_id && !nothingDone(result)) this.dedup.remember(request_id, result)
                 if (ack) ack(result)
             } catch (err) {
                 const message = err instanceof Error ? err.message : String(err)
