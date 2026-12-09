@@ -26,11 +26,23 @@ function fake(shared = false) {
 const list = { mode: 'deny', entries: [{ cidr: '198.51.100.0/24' }], always: [] }
 
 describe('NetPolicyService.enforce', () => {
-    test('a dedicated machine with no list writes nothing', async () => {
-        const { svc, applied } = fake()
-        await svc.enforce(1, 'c1')
-        await svc.enforce(1, 'c1', defaultNetPolicy())
-        expect(applied).toEqual([])
+    test('a dedicated machine with no list keeps the agent if the base floor fails', async () => {
+        let stopped = false
+        const svc = new NetPolicyService(
+            {
+                isShared: () => false,
+                netPolicyOf: () => defaultNetPolicy(),
+                applyNetPolicy: async () => {
+                    throw new Error('no iptables')
+                },
+                stopContainer: async () => {
+                    stopped = true
+                },
+            } as never,
+            KJLogger.create('error')
+        )
+        expect(await svc.enforce(1, 'c1')).toEqual({ ok: true })
+        expect(stopped).toBe(false)
     })
 
     test('going back to the default from a list rewrites the rules once', async () => {
@@ -38,7 +50,8 @@ describe('NetPolicyService.enforce', () => {
         await svc.enforce(1, 'c1', list)
         await svc.enforce(1, 'c1', defaultNetPolicy())
         await svc.enforce(1, 'c1', defaultNetPolicy())
-        expect(applied).toEqual(['c1', 'c1'])
+        // The third is the base floor every dedicated agent gets.
+        expect(applied).toEqual(['c1', 'c1', 'c1'])
     })
 
     test('a shared machine always writes', async () => {

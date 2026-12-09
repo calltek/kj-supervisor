@@ -554,6 +554,17 @@ verdad). El **motor outbox** que explota este dedup (persistir+reintentar
 los `at-least-once`) es **tarea futura del control** — el supervisor ya
 está listo. Ver kj-backend §6 decisión 2026-06-10.
 
+### Suelo de red base en servidores propios (2026-12-09)
+Un agente de un servidor propio no necesita llegar por la red a los otros
+agentes, al supervisor ni a los metadatos del proveedor, y con un cliente
+delante es un riesgo. Sin lista de red, `net-policy.ts` cierra esos tres y deja
+abiertos la máquina (pasarela e IPs) y la LAN. Es **mejor esfuerzo**: si las
+reglas no entran, el agente sigue (en compartido y con lista, se para). El
+puerto de kj-keychain se abre en toda la red de Docker, porque su IP cambia al
+recrearlo y estas reglas no se reescriben entonces. Queda cortado, a sabiendas,
+un contenedor del cliente al que se llegue por su IP interna de Docker; por la
+IP de la máquina o `host.docker.internal` sigue entrando.
+
 ### `agent_token` solo viaja una vez
 El control responde el `agent_token` en el ack de `server:hello` solo
 si el supervisor entró con `provisioning_token`. **Guárdalo a disco

@@ -77,9 +77,21 @@ describe('the floor', () => {
         expect(shared.some((r) => r.includes('--dports'))).toBe(false)
     })
 
-    test('a dedicated machine without lists leaves the conversations open', () => {
+    test('a dedicated machine without lists closes only other agents and the metadata', () => {
         const conv = rules(buildNetPolicyScript(defaultNetPolicy(), T), 'iptables', CONV_CHAIN)
-        expect(conv.some((r) => r.includes('REJECT'))).toBe(false)
+        const net = conv.indexOf(`-A ${CONV_CHAIN} -d 172.17.0.5/16 -j REJECT`)
+        // The host (the gateway) and kj-keychain's port go before the network.
+        const host = conv.indexOf(`-A ${CONV_CHAIN} -d 172.17.0.1 -j ACCEPT`)
+        const keychain = conv.indexOf(
+            `-A ${CONV_CHAIN} -d 172.17.0.5/16 -p tcp --dport 9890 -j ACCEPT`
+        )
+        expect(net).toBeGreaterThan(-1)
+        expect(host).toBeGreaterThan(-1)
+        expect(host).toBeLessThan(net)
+        expect(keychain).toBeGreaterThan(-1)
+        expect(keychain).toBeLessThan(net)
+        expect(conv).toContain(`-A ${CONV_CHAIN} -d 169.254.0.0/16 -j REJECT`)
+        expect(conv.some((r) => r.includes('203.0.113.7'))).toBe(false)
         expect(conv.at(-1)).toBe(`-A ${CONV_CHAIN} -j ACCEPT`)
     })
 
