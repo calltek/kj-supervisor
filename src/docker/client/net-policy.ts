@@ -35,6 +35,10 @@
  *     LAN or a tailnet. An allow list that names one opens it on purpose;
  *  6. the verdict: an allow list REJECTs the rest, a deny list ACCEPTs it.
  *
+ * The conversations of a dedicated machine with no list get only a base floor:
+ * link-local and the other metadata services, and the Docker network bar the
+ * gateway and kj-keychain's port. The host and the LAN stay open.
+ *
  * Root is never fenced: only this supervisor (exec -u 0) runs as root there.
  */
 import { isIP } from 'node:net'
@@ -109,7 +113,10 @@ const FLOOR_V6 = ['fe80::/10', '::ffff:0:0/96', 'fd00:ec2::254/128']
 export const SHARED_CLOSED_V4 = ['100.64.0.0/10', '168.63.129.16/32']
 export const SHARED_CLOSED_V6 = ['fd7a:115c:a1e0::/48']
 
-/** As things were before lists existed: conversations open, the browser off the private ranges. */
+/** The metadata services outside link-local, closed on a dedicated machine too. */
+const METADATA_V4 = ['100.100.100.200/32', '168.63.129.16/32']
+
+/** The default: conversations open (bar a dedicated machine's base floor), the browser off the private ranges. */
 export function defaultNetPolicy(): NetPolicy {
     return { mode: 'deny', entries: [], always: [] }
 }
@@ -311,8 +318,9 @@ export function chainRules(
         out.push(`${a} -d ${t.gateway} -p tcp --dport ${t.keychain_port} -j ACCEPT`)
     if (t.keychain_ip && cidrFamily(t.keychain_ip) === family)
         out.push(`${a} -d ${t.keychain_ip} -p tcp --dport ${t.keychain_port} -j ACCEPT`)
-    // The floor: always for the browser and on a shared machine; for the
-    // conversations of a dedicated one, only once a list exists.
+    // The full floor: always for the browser and on a shared machine; for the
+    // conversations of a dedicated one, only once a list exists (without one
+    // they get the base floor below).
     const floored = browser || !!t.shared || isCustomNetPolicy({ ...scope, always: [] })
     const floor = !floored
         ? []
@@ -344,6 +352,21 @@ export function chainRules(
     for (const e of t.shared ? sharedAlways(t) : t.always)
         if (cidrFamily(e.ip) === family)
             out.push(...portRules(`${a} -d ${e.ip}`, e.port ? [e.port] : undefined, 'ACCEPT'))
+    // The base floor of a dedicated machine with no list: not the other agents,
+    // not this supervisor, not the cloud's metadata. The host (the gateway and
+    // its own addresses) and the LAN stay open. kj-keychain's port is let
+    // through on the whole Docker network: its address changes when it is
+    // recreated, and these rules are not rewritten then.
+    if (!floored) {
+        if (family === 4 && t.gateway && cidrFamily(t.gateway) === 4)
+            out.push(`${a} -d ${t.gateway} -j ACCEPT`)
+        for (const n of only(t.docker_nets, family))
+            out.push(`${a} -d ${n} -p tcp --dport ${t.keychain_port} -j ACCEPT`)
+        for (const n of family === 4
+            ? [...FLOOR_V4, ...METADATA_V4, ...only(t.docker_nets, 4)]
+            : [...FLOOR_V6, ...only(t.docker_nets, 6)])
+            out.push(`${a} -d ${n} -j REJECT`)
+    }
     for (const n of floor) out.push(`${a} -d ${n} -j REJECT`)
     out.push(...hostFloor)
     const hit = scope.mode === 'allow' ? 'ACCEPT' : 'REJECT'

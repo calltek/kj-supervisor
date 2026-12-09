@@ -7,9 +7,10 @@
  *  - a list someone configured, or any agent on a shared machine (the floor is
  *    what keeps one tenant from another): if they can't be written, the agent
  *    is stopped rather than left running without them;
- *  - a dedicated machine with no list: there is nothing to write for the
- *    conversations (they stay open, as before lists existed), so the helper
- *    doesn't even run. The browser writes its own when it starts.
+ *  - a dedicated machine with no list: the base floor (other agents, this
+ *    supervisor, the cloud's metadata) is written best-effort. It protects the
+ *    one owner from their own agents, so a machine that can't write it keeps
+ *    them running, and the spawn doesn't wait for it.
  */
 import type { KJLogger } from '../../logger'
 import type { KJDocker } from './client'
@@ -45,7 +46,15 @@ export class NetPolicyService {
         // Back to the default from a list: the old rules are still written
         // in the container, so they get rewritten (open) rather than left.
         const clearing = raw !== undefined && isCustomNetPolicy(before)
-        if (!shared && !custom && !clearing) return { ok: true }
+        if (!shared && !custom && !clearing) {
+            void this.docker.applyNetPolicy(container_id).catch((err) => {
+                this.logger.warn(
+                    { agent_id, container_id, err: err instanceof Error ? err.message : `${err}` },
+                    'base network floor could not be applied — the agent keeps running'
+                )
+            })
+            return { ok: true }
+        }
         try {
             await this.docker.applyNetPolicy(container_id)
             return { ok: true }
