@@ -71,6 +71,7 @@ import {
     effectiveDiskGb,
     USERNS_MIN_IDS,
     buildQuotaScript,
+    normalizeSharedPorts,
     normalizeTenancy,
     quotaProjectId,
     sharedReadiness,
@@ -82,6 +83,8 @@ const QUOTA_IMAGE = 'kj-quota:1'
 
 /** `du` over an agent's volumes: big homes (node_modules, browsers) take a while. */
 const DISK_MEASURE_TIMEOUT_MS = 120_000
+/** The machine's addresses change rarely; the rules are written often. */
+const HOST_IPS_TTL_MS = 5 * 60_000
 
 /**
  * Our own container id, read from /proc — works under `--network host` where
@@ -546,6 +549,68 @@ export class KJDocker {
      * otherwise: a supervisor that hasn't heard yet behaves exactly as before.
      */
     private tenancy: Tenancy = 'dedicated'
+
+    private sharedPorts: number[] = []
+
+    /** The host ports the partner opened (shared only). True when they changed. */
+    setSharedPorts(raw: unknown): boolean {
+        const next = normalizeSharedPorts(raw)
+        if (next.join() === this.sharedPorts.join()) return false
+        this.logger.info({ ports: next }, 'host ports open to shared agents changed')
+        this.sharedPorts = next
+        return true
+    }
+
+    private hostIpsSeen: { at: number; ips: string[] } | null = null
+
+    /**
+     * The machine's own addresses. This supervisor runs on a bridge network, so
+     * `hostAddresses()` only shows its own container: a helper on the host's
+     * network lists them. If it can't and none were read before, it throws: a
+     * shared machine must not write rules that leave the host open.
+     */
+    private async hostIps(): Promise<string[]> {
+        const seen = this.hostIpsSeen
+        if (seen && Date.now() - seen.at < HOST_IPS_TTL_MS) return seen.ips
+        try {
+            await this.ensureFenceImage()
+            const helper = await this.docker.createContainer({
+                Image: FENCE_IMAGE,
+                Cmd: ['sh', '-c', 'ip -o addr show scope global && echo hostips'],
+                HostConfig: {
+                    NetworkMode: 'host',
+                    // A remapped daemon refuses the host's network without it.
+                    UsernsMode: 'host',
+                    ...HELPER_HARDENING,
+                    ...HELPER_LIMITS,
+                },
+            })
+            try {
+                await helper.start()
+                const { StatusCode } = await withTimeout(
+                    helper.wait(),
+                    FENCE_TIMEOUT_MS,
+                    'host addresses'
+                )
+                const out = stripDockerFrames(
+                    await helper.logs({ stdout: true, stderr: true, follow: false })
+                )
+                if (StatusCode !== 0 || !out.includes('hostips'))
+                    throw new Error(`listing the host addresses exited ${StatusCode}`)
+                const ips = [...out.matchAll(/\sinet6?\s+([0-9a-fA-F.:]+)/g)]
+                    .map((m) => m[1] ?? '')
+                    .filter((ip) => net.isIP(ip))
+                this.hostIpsSeen = { at: Date.now(), ips }
+                return ips
+            } finally {
+                await helper.remove({ force: true }).catch(() => undefined)
+            }
+        } catch (err) {
+            if (!seen) throw err
+            this.logger.warn({ err: (err as Error).message }, 'using the last host addresses read')
+            return seen.ips
+        }
+    }
 
     setTenancy(raw: unknown): Tenancy {
         const next = normalizeTenancy(raw)
@@ -1236,13 +1301,14 @@ export class KJDocker {
                 nameservers: parseNameservers(
                     await this.readContainerFile(container_id, RESOLV_CONF)
                 ),
-                host_ips: hostAddresses(),
+                host_ips: this.isShared() ? await this.hostIps() : hostAddresses(),
                 docker_nets,
                 gateway,
                 keychain_port: KEYCHAIN_AGENT_PORT,
                 keychain_ip: await this.keychainNetworkIp(),
                 always: await this.resolveAlways(policy, gateway),
                 shared: this.isShared(),
+                shared_ports: this.sharedPorts,
                 vpn_uids: [...(this.vpnUids.get(agent_id) ?? [])],
             },
             browserUid
@@ -2345,7 +2411,8 @@ export class KJDocker {
             const subnets = networks.flatMap((n) =>
                 (n.IPAM?.Config ?? []).map((c) => c.Subnet).filter((x): x is string => !!x)
             )
-            return { subnets, host_ips: hostAddresses(), shared: this.isShared() }
+            const host_ips = this.isShared() ? await this.hostIps() : hostAddresses()
+            return { subnets, host_ips, shared: this.isShared() }
         } catch {
             return null
         }

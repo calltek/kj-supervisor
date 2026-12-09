@@ -24,6 +24,22 @@ export function normalizeTenancy(raw: unknown): Tenancy {
     return typeof raw === 'string' && raw.toLowerCase() === 'shared' ? 'shared' : 'dedicated'
 }
 
+/** SSH and the Docker API: opening them hands the machine to the tenants. */
+const NEVER_SHARED_PORTS = [22, 2375, 2376]
+
+/**
+ * The host ports the partner opened to the agents of a shared machine, as the
+ * control sends them. The control refuses the same ones: a second lock.
+ */
+export function normalizeSharedPorts(raw: unknown): number[] {
+    if (!Array.isArray(raw)) return []
+    const ports = raw.filter(
+        (p): p is number =>
+            Number.isInteger(p) && p > 0 && p < 65536 && !NEVER_SHARED_PORTS.includes(p)
+    )
+    return [...new Set(ports)].sort((a, b) => a - b).slice(0, 10)
+}
+
 /**
  * Processes (threads count) one agent container may have, on every machine.
  * A fork bomb in one agent otherwise exhausts the host's pids. Generous on
