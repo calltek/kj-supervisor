@@ -883,6 +883,17 @@ es `src/keychain/`.
   `keychain:resolve`; sin él, `KEYCHAIN_UNAVAILABLE` a los 8 s) → este
   supervisor en la flota → la imagen de kj-agent-base que usa el lanzador.
 
+### En compartido, las IPs de la máquina se piden a la máquina (2026-12-09)
+
+El supervisor corre en la red `bridge`: `os.networkInterfaces()` sólo le enseña
+su propio contenedor, así que el suelo compartido no cerraba la IP pública ni la
+de la LAN del host (un inquilino entraba en cualquier puerto por ahí). En
+compartido las lista un ayudante en la red del host (`hostIps`, 5 min de caché);
+si falla y no hay lectura previa, la política falla y el agente se para. Lo único
+abierto de la máquina son los puertos que el partner apunta en el servidor
+(`shared_host_ports`, para un modelo instalado en ella), sólo para las
+conversaciones; SSH y la API de Docker nunca. En dedicado nada cambia.
+
 ---
 
 ## 9. Hoja de ruta

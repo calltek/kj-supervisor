@@ -713,10 +713,20 @@ async function main(): Promise<void> {
     // The partner turned sharing on or off in the panel. Running agents keep
     // their container until it's recreated; what changes now is what starts
     // next and the rules written from here on. Typed locally until protocol.ts.
-    client.onPush<{ tenancy?: unknown }>('server:tenancy', (payload) => {
-        docker.setTenancy(payload?.tenancy)
-        void keychain.refreshClosedNets()
-    })
+    client.onPush<{ tenancy?: unknown; shared_host_ports?: unknown }>(
+        'server:tenancy',
+        (payload) => {
+            docker.setTenancy(payload?.tenancy)
+            void keychain.refreshClosedNets()
+            // A port opened or closed reaches the running agents at once.
+            if (!docker.setSharedPorts(payload?.shared_host_ports)) return
+            void (async () => {
+                for (const c of await docker.listKjContainers().catch(() => [])) {
+                    if (c.agent_id !== null) await netPolicy.enforce(c.agent_id, c.container_id)
+                }
+            })()
+        }
+    )
     client.onPush<AgentWarmupPayload>('agent:warmup', (payload) => {
         vpn.markSession(
             payload.agent_id,
@@ -923,6 +933,7 @@ async function main(): Promise<void> {
 
         // Who this machine serves. Absent (an older control) = dedicated.
         docker.setTenancy((ack as { tenancy?: unknown }).tenancy)
+        docker.setSharedPorts((ack as { shared_host_ports?: unknown }).shared_host_ports)
         void keychain.refreshClosedNets()
 
         // Blue/green self-upgrade completion: if we're the fresh clone (our

@@ -216,6 +216,11 @@ export interface NetTargets {
      */
     shared?: boolean
     /**
+     * Shared only: ports of the host the conversations may reach (a model
+     * installed on it), opened by the partner. On its gateway and addresses.
+     */
+    shared_ports?: number[]
+    /**
      * The isolated uids that may use the agent's VPN (vpn-manager.ts): the
      * team's conversations that run as their own user (a person's device
      * channel) and the people's browsers. Root and uid 1000 always may; every
@@ -318,6 +323,16 @@ export function chainRules(
         out.push(`${a} -d ${t.gateway} -p tcp --dport ${t.keychain_port} -j ACCEPT`)
     if (t.keychain_ip && cidrFamily(t.keychain_ip) === family)
         out.push(`${a} -d ${t.keychain_ip} -p tcp --dport ${t.keychain_port} -j ACCEPT`)
+    // The partner's open ports, on every address the host has. Before the
+    // rejects below; never a link-local one, and never for the browser.
+    if (t.shared && !browser && family === 4) {
+        const host = [...new Set([t.gateway ?? '', ...t.host_ips])].filter(
+            (ip) => cidrFamily(ip) === 4 && !FLOOR_V4.some((n) => inCidr(ip, n))
+        )
+        for (const ip of host)
+            for (const port of t.shared_ports ?? [])
+                out.push(`${a} -d ${ip} -p tcp --dport ${port} -j ACCEPT`)
+    }
     // The full floor: always for the browser and on a shared machine; for the
     // conversations of a dedicated one, only once a list exists (without one
     // they get the base floor below).

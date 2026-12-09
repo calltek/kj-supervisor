@@ -3,6 +3,7 @@ import {
     buildQuotaScript,
     diskLevel,
     effectiveDiskGb,
+    normalizeSharedPorts,
     normalizeTenancy,
     quotaProjectId,
     sharedReadiness,
@@ -81,5 +82,14 @@ describe('tenancy', () => {
         expect(s).toContain('mknod "$src" b')
         expect(() => buildQuotaScript('/var/lib/docker', "/x'; rm -rf /", 1, 1)).toThrow()
         expect(() => buildQuotaScript('/var/lib/docker', '/x', 1, 0)).toThrow()
+    })
+})
+
+describe('shared host ports', () => {
+    it('keeps real ports, never SSH nor the Docker API', () => {
+        expect(normalizeSharedPorts([11434, 22, 2375, 2376, 0, 70000, '80', 1234, 11434])).toEqual([
+            1234, 11434,
+        ])
+        expect(normalizeSharedPorts(undefined)).toEqual([])
     })
 })

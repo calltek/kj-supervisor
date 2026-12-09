@@ -344,3 +344,25 @@ describe('what comes in by the tunnel', () => {
         expect(script).toContain(`$T -w -C INPUT -i ${VPN_IF} -j ${VPN_IN_CHAIN}`)
     })
 })
+
+describe('host ports of a shared machine', () => {
+    const t: NetTargets = { ...T, shared: true, shared_ports: [11434] }
+    const open = (chain: string, ip: string) =>
+        `-A ${chain} -d ${ip} -p tcp --dport 11434 -j ACCEPT`
+
+    test('are open on its gateway and addresses, before the rejects', () => {
+        const conv = rules(buildNetPolicyScript(defaultNetPolicy(), t), 'iptables', CONV_CHAIN)
+        const firstReject = conv.findIndex((r) => r.endsWith('-j REJECT'))
+        for (const ip of ['172.17.0.1', '203.0.113.7']) {
+            expect(conv.indexOf(open(CONV_CHAIN, ip))).toBeGreaterThan(-1)
+            expect(conv.indexOf(open(CONV_CHAIN, ip))).toBeLessThan(firstReject)
+        }
+    })
+
+    test('not for the browser, nor on a dedicated machine', () => {
+        const browser = buildNetPolicyScript(defaultNetPolicy(), t, 200500)
+        expect(browser).not.toContain(open(WEB_CHAIN, '203.0.113.7'))
+        const own = buildNetPolicyScript(defaultNetPolicy(), { ...t, shared: false })
+        expect(own).not.toContain('--dport 11434')
+    })
+})
