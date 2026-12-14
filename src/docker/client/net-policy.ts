@@ -313,6 +313,12 @@ export function chainRules(
 ): string[] {
     const a = `-A ${chain}`
     const out = [`${a} -o lo -j ACCEPT`]
+    // The replies of a connection already let in or out. Without it, what the
+    // launcher answers to kj-keychain (the way out through the VPN, port
+    // KEYCHAIN_DIAL_PORT of kj-agent-base) leaves from an ephemeral port the
+    // floor rejects, and every credential «via vpn» hangs. A NEW connection
+    // still goes through every rule below.
+    if (!browser) out.push(`${a} -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT`)
     for (const ip of only(t.nameservers, family))
         for (const p of ['udp', 'tcp']) out.push(`${a} -d ${ip} -p ${p} --dport 53 -j ACCEPT`)
     if (family === 6 && browser) {
