@@ -29,9 +29,8 @@ WORKDIR /app
 # /var/run/docker.sock and the supervisor exits at first list call.
 RUN addgroup -S kj && adduser -S -G kj -h /app kj
 
-# tailscaled for kj-keychain's VPN tunnels (src/keychain/tailnet.ts): userspace
-# networking, no TUN and no capability. Only kj-keychain starts it; the
-# supervisor itself never does.
+# tailscale for the agent's VPN sidecar (src/vpn/vpn-spec.ts), which runs this
+# same image. The supervisor itself never starts tailscaled.
 RUN apk add --no-cache tailscale samba-client
 
 COPY --chown=kj:kj package.json bun.lock ./
