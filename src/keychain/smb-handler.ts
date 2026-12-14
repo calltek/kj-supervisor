@@ -30,7 +30,7 @@ import { join } from 'node:path'
 import { isBlockedAddress, isPrivateLan } from './addresses'
 import { type OpenAgentForward, openAgentForward } from './agent-forward'
 import { authenticate, credentialName, readJsonObject } from './agent-request'
-import { isTailnetHost } from './connect-target'
+import { isTailnetHost } from './tailnet-host'
 import {
     type CredentialRef,
     FIELD_LABELS,

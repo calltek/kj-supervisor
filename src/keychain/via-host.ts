@@ -9,7 +9,7 @@
 import { isIP } from 'node:net'
 
 import { isBlockedAddress, isPrivateLan } from './addresses'
-import { isTailnetHost } from './connect-target'
+import { isTailnetHost } from './tailnet-host'
 import { KeychainError } from './errors'
 
 export function assertViaHost(hostname: string): void {

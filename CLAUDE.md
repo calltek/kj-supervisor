@@ -831,23 +831,6 @@ es `src/keychain/`.
   `ssh_private_key`, y no sale de kj-keychain. Sin comprobar destino: una clave
   sólo abre los servidores que confían en su pública, y lo firmado no dice el
   host. Una clave con frase de paso se rechaza con `KEYCHAIN_KEY_ENCRYPTED`.
-- **La VPN también la pone kj-keychain** (`connect-handler.ts`, `tailnet.ts`):
-  `kj-connect "<VPN>" host puerto` (el `ProxyCommand` de ssh) abre por el
-  lanzador un WebSocket a `/connect`. Aquí se resuelve la auth key de la
-  credencial (`tskey-…`, campo `auth_key`), un `tailscaled` en userspace
-  (sin TUN ni capacidades, estado en memoria = nodo efímero, sin logs a
-  Tailscale, y **`--shields-up`**: en userspace lo que entra por su IP de
-  Tailscale se reenvía al loopback, donde está el SOCKS5 sin clave de cada
-  nodo) se une a la tailnet y los bytes van por su SOCKS5. Sin destinos en
-  la credencial llega a cualquier máquina de la tailnet (para eso es la VPN);
-  con destinos, sólo a ésos. Nunca al propio nodo (sus IPs se piden al
-  levantarlo y se rechazan tras resolver: llevan al loopback del contenedor).
-  Siempre sólo por la tailnet: una IP tiene que ser de Tailscale (100.64/10, fd7a:115c:a1e0::/48) y un nombre lo resuelve el
-  propio nodo (`tailscale ip`) a la IP de un peer, que es a la que se abre;
-  el resolvedor del SOCKS5 caería al DNS del sistema y a la red del host.
-  Un nodo sin túneles abiertos 30 min hace logout y se para; uno abierto
-  nunca lo corta el barrido. Tope de 16 túneles por agente y 8 MiB en cola.
-  Un túnel ya abierto no se corta si se retira «Usar»: se comprueba al abrir.
 - **Base de datos y correo también los pone kj-keychain** (`sql-handler.ts`,
   `mail-handler.ts`): `POST /sql` (`kj-sql`) ejecuta UNA sentencia en MySQL/MariaDB
   (`mysql2`) o PostgreSQL (`pg`) y `POST /mail` (`kj-mail`) envía por SMTP
