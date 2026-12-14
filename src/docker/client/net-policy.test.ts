@@ -296,6 +296,24 @@ describe('kj-keychain on its own network', () => {
             expect(r.filter((l) => l.includes('172.20.0.2'))).toHaveLength(1)
         }
     })
+
+    test("the launcher's replies to kj-keychain (the way out by the VPN) get past the floor", () => {
+        const established = `-A ${CONV_CHAIN} -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT`
+        for (const t of [T, { ...T, shared: true }]) {
+            for (const family of ['iptables', 'ip6tables'] as const) {
+                const conv = rules(buildNetPolicyScript(defaultNetPolicy(), t), family, CONV_CHAIN)
+                const at = conv.indexOf(established)
+                expect(at).toBeGreaterThanOrEqual(0)
+                expect(conv.findIndex((l) => l.endsWith('-j REJECT'))).toBeGreaterThan(at)
+            }
+        }
+        const web = rules(
+            buildNetPolicyScript(defaultNetPolicy(), T, 200500),
+            'iptables',
+            WEB_CHAIN
+        )
+        expect(web.some((l) => l.includes('ESTABLISHED'))).toBe(false)
+    })
 })
 
 describe('the VPN chain', () => {
